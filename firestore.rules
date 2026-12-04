@@ -1,0 +1,136 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // --- Entity Validation Helpers ---
+    function isValidAdmin(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.userId == request.auth.uid &&
+             data.adminKey is string &&
+             data.adminKey == 'Idriss.2008' &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidAccessKey(data) {
+      return data.keyCode is string &&
+             data.keyCode.size() >= 4 &&
+             data.keyCode.size() <= 64 &&
+             data.keyCode.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.label is string &&
+             data.label.size() <= 60 &&
+             data.active is bool &&
+             data.durationMinutes is int &&
+             data.durationMinutes >= 1 &&
+             data.durationMinutes <= 525600 &&
+             data.expiresAtMillis is int &&
+             data.expiresAtMillis > 0 &&
+             data.createdByUid is string &&
+             data.createdByUid.size() >= 1 &&
+             data.createdByUid.size() <= 128 &&
+             (!('lastUsedByUid' in data) || (data.lastUsedByUid is string && data.lastUsedByUid.size() >= 1 && data.lastUsedByUid.size() <= 128)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    // --- Admin Records ---
+    match /admins/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidAdmin(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'adminKey', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'adminKey', 'createdAt', 'updatedAt']);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidAdmin(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // --- Access Keys ---
+    match /accessKeys/{keyCode} {
+      // Any signed-in user who knows the exact keyCode can read & listen to that single key
+      allow get: if isSignedIn() && isValidId(keyCode);
+
+      // List queries strictly scoped to the creator's UID (matches .whereEqualTo("createdByUid", uid))
+      allow list: if isSignedIn() && resource.data.createdByUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(keyCode) &&
+                       isValidAccessKey(incoming()) &&
+                       incoming().keyCode == keyCode &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().keys().hasAll(['keyCode', 'label', 'active', 'durationMinutes', 'expiresAtMillis', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['keyCode', 'label', 'active', 'durationMinutes', 'expiresAtMillis', 'createdByUid', 'lastUsedByUid', 'createdAt', 'updatedAt']) &&
+                       isAdmin();
+
+      allow update: if isSignedIn() &&
+                       isValidId(keyCode) &&
+                       isValidAccessKey(incoming()) &&
+                       incoming().keyCode == existing().keyCode &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Tier 1: Admin owner updates label, active status, or duration/expiry
+                         (isAdmin() &&
+                          existing().createdByUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['label', 'active', 'durationMinutes', 'expiresAtMillis', 'updatedAt'])) ||
+                         // Tier 2: Key holder activates an active key and records lastUsedByUid only
+                         (existing().active == true &&
+                          incoming().label == existing().label &&
+                          incoming().active == existing().active &&
+                          incoming().durationMinutes == existing().durationMinutes &&
+                          incoming().expiresAtMillis == existing().expiresAtMillis &&
+                          incoming().lastUsedByUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['lastUsedByUid', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(keyCode) &&
+                       existing().createdByUid == request.auth.uid &&
+                       isAdmin();
+    }
+  }
+}

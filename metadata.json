@@ -1,0 +1,6 @@
+{
+  "name": "RedeemLens",
+  "description": "Floating OCR screen watcher for 12-character codes with multi-window redeem automation and timed key access control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

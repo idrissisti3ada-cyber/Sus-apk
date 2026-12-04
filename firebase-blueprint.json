@@ -1,0 +1,95 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Represents an authenticated user who unlocked permanent admin privileges with the admin key.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin user."
+        },
+        "adminKey": {
+          "type": "string",
+          "description": "Verified admin key string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was recorded (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "adminKey", "createdAt", "updatedAt"]
+    },
+    "AccessKey": {
+      "title": "AccessKey",
+      "description": "A timed, revocable access key created by an admin that grants temporary app access.",
+      "type": "object",
+      "properties": {
+        "keyCode": {
+          "type": "string",
+          "description": "Unique key code identifier matching the document ID."
+        },
+        "label": {
+          "type": "string",
+          "description": "Human-readable label for the key."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the key is currently active or deactivated by the admin."
+        },
+        "durationMinutes": {
+          "type": "integer",
+          "description": "Configured validity duration in minutes."
+        },
+        "expiresAtMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the key expires."
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin who generated this key."
+        },
+        "lastUsedByUid": {
+          "type": "string",
+          "description": "Optional Firebase Auth UID of the latest user who activated this key."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "keyCode",
+        "label",
+        "active",
+        "durationMinutes",
+        "expiresAtMillis",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Stores verified permanent admin accounts indexed by Firebase Auth UID."
+    },
+    "/accessKeys/{keyCode}": {
+      "schema": { "$ref": "#/entities/AccessKey" },
+      "description": "Stores timed access keys created by admins and monitored in real time by key holders."
+    }
+  }
+}
