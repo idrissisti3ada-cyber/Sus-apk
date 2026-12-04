@@ -1,0 +1,189 @@
+name: Build Debug APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-debug-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Verify Java environment
+        run: |
+          echo "JAVA_HOME=${JAVA_HOME:-<unset>}"
+          if ! command -v java >/dev/null 2>&1; then
+            echo "::error::Java executable not found on PATH."
+            exit 1
+          fi
+          java -version 2>&1
+          VERSION_STRING="$(java -version 2>&1 | head -n 1 | sed -E 's/.*version "([^"]+)".*/\1/')"
+          if [[ -z "$VERSION_STRING" ]]; then
+            echo "::error::Unable to detect Java version."
+            exit 1
+          fi
+          if [[ "$VERSION_STRING" == 1.* ]]; then
+            MAJOR_VERSION="$(echo "$VERSION_STRING" | cut -d'.' -f2)"
+          else
+            MAJOR_VERSION="$(echo "$VERSION_STRING" | cut -d'.' -f1 | sed -E 's/[^0-9].*//')"
+          fi
+          echo "Detected Java major version: ${MAJOR_VERSION}"
+          if [[ -z "$MAJOR_VERSION" || "$MAJOR_VERSION" -lt 17 ]]; then
+            echo "::error::Java 17 or higher is required, detected version '${VERSION_STRING}'."
+            exit 1
+          fi
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Create temporary debug keystore
+        run: |
+          if [[ ! -f "./debug.keystore" ]]; then
+            KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
+            if [[ ! -x "$KEYTOOL_BIN" ]]; then
+              KEYTOOL_BIN="keytool"
+            fi
+            "$KEYTOOL_BIN" -genkeypair \
+              -v \
+              -keystore "./debug.keystore" \
+              -storepass "android" \
+              -alias "androiddebugkey" \
+              -keypass "android" \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -keyalg "RSA" \
+              -keysize 2048 \
+              -validity 10000 >/dev/null 2>&1
+          fi
+          if [[ ! -s "./debug.keystore" ]]; then
+            echo "::error::Temporary debug.keystore was not created or is empty."
+            exit 1
+          fi
+          echo "Temporary debug.keystore ready on runner."
+
+      - name: Build and verify debug APK
+        id: build_apk
+        run: |
+          gradle :app:assembleDebug --stacktrace --no-daemon
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [[ ! -f "$APK_PATH" || ! -s "$APK_PATH" || "${APK_PATH##*.}" != "apk" ]]; then
+            echo "::error::Expected APK not found or invalid at: ${APK_PATH}"
+            if [[ -d "app/build/outputs/apk" ]]; then
+              echo "Discovered APK files under app/build/outputs/apk:"
+              find "app/build/outputs/apk" -type f -name "*.apk" -print || true
+            else
+              echo "Directory app/build/outputs/apk does not exist."
+            fi
+            exit 1
+          fi
+          echo "Verified debug APK at ${APK_PATH}"
+
+      - name: Upload debug APK artifact
+        if: steps.build_apk.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Prepare APK release asset
+        id: prepare_asset
+        if: steps.build_apk.outcome == 'success'
+        run: |
+          SOURCE_APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [[ ! -f "$SOURCE_APK" || ! -s "$SOURCE_APK" ]]; then
+            echo "::error::Verified APK missing at ${SOURCE_APK}."
+            exit 1
+          fi
+          RELEASE_DIR="$(mktemp -d)"
+          PREPARED_APK="${RELEASE_DIR}/app-debug.apk"
+          cp "$SOURCE_APK" "$PREPARED_APK"
+          if [[ ! -f "$PREPARED_APK" || ! -s "$PREPARED_APK" ]]; then
+            echo "::error::Failed to prepare release APK asset."
+            exit 1
+          fi
+          echo "apk_path=${PREPARED_APK}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish APK to GitHub Releases
+        id: publish_release
+        if: steps.build_apk.outcome == 'success' && steps.prepare_asset.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh --version
+          APK_PATH="${{ steps.prepare_asset.outputs.apk_path }}"
+          if [[ -z "$APK_PATH" || ! -f "$APK_PATH" || ! -s "$APK_PATH" ]]; then
+            echo "::error::Prepared APK does not exist or is empty."
+            exit 1
+          fi
+          if [[ "${APK_PATH##*.}" != "apk" || "$(basename "$APK_PATH")" != "app-debug.apk" ]]; then
+            echo "::error::Prepared asset must be named exactly app-debug.apk."
+            exit 1
+          fi
+          RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          RELEASE_TITLE="Debug APK Build #${GITHUB_RUN_NUMBER}"
+          RELEASE_NOTES=$(cat <<EOF
+          Automatically generated debug APK built by GitHub Actions.
+
+          - Run Number: ${GITHUB_RUN_NUMBER}
+          - Run Attempt: ${GITHUB_RUN_ATTEMPT}
+          - Source Commit SHA: ${GITHUB_SHA}
+          - Purpose: Intended for testing only (not a Play Store production release).
+          - Signing: Signed only with a temporary debug keystore.
+          EOF
+          )
+          gh release create "$RELEASE_TAG" "$APK_PATH" \
+            --title "$RELEASE_TITLE" \
+            --notes "$RELEASE_NOTES" \
+            --target "$GITHUB_SHA" \
+            --latest
+
+      - name: Report APK download result
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
+          if [[ "${{ steps.publish_release.outcome }}" == "success" ]]; then
+            echo "Release published successfully. Verifying with gh release view..."
+            gh release view "$RELEASE_TAG" --json tagName,name,url,assets \
+              --jq '"Tag: " + .tagName + "\nTitle: " + .name + "\nURL: " + .url + "\nAssets: " + ([.assets[].name] | join(", "))'
+            ASSET_FOUND="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[] | select(.name == "app-debug.apk") | .name')"
+            if [[ "$ASSET_FOUND" != "app-debug.apk" ]]; then
+              echo "::warning::Release created, but app-debug.apk asset was not confirmed."
+            else
+              echo "Confirmed release asset: app-debug.apk"
+            fi
+            {
+              echo "### DIRECT APK DOWNLOAD"
+              echo ""
+              echo "${DIRECT_URL}"
+              echo ""
+              echo "Backup Actions artifact \`app-debug-apk\` remains available."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "Backup artifact app-debug-apk remains available."
+          else
+            echo "::warning::GitHub Release publishing did not succeed (outcome: ${{ steps.publish_release.outcome }})."
+            if [[ "${{ steps.build_apk.outcome }}" == "success" ]]; then
+              echo "APK build succeeded and backup Actions artifact 'app-debug-apk' remains available."
+            else
+              echo "APK build did not succeed."
+            fi
+          fi
